@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime, timezone
 
+import aiohttp
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
@@ -21,7 +22,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from .auth_state import get_auth_state, sign_in_wait_message
+from .auth_state import ProxyBreaker, get_auth_state, sign_in_wait_message
 from .const import (
     API_BASE_URL,
     CONF_PASSWORD,
@@ -37,6 +38,9 @@ from .const import (
     PANEL_STATIC_URL_PATH,
     PANEL_CUSTOM_ELEMENT,
     PROXY_ALLOWED_METHODS,
+    PROXY_COOLDOWN_BASE_SECONDS,
+    PROXY_COOLDOWN_MAX_SECONDS,
+    SUBSCRIPTION_ENDPOINT,
     is_proxy_url_allowed,
 )
 from .bot_challenge import BOT_CHALLENGE_MESSAGE, is_bot_challenge
@@ -902,13 +906,22 @@ class UltraCardProxyView(HomeAssistantView):
         if not token:
             return self.json({"error": "Not authenticated", "_status": 401, "_body": None}, status_code=401)
 
+        breaker = _proxy_breaker(hass)
+        wait = breaker.wait_seconds()
+        if wait > 0:
+            return _proxy_busy_response(self.json, wait)
+
         session = async_get_clientsession(hass)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
         try:
             if method == "GET":
                 async with session.get(url, headers=headers, timeout=aiohttp_timeout(30)) as resp:
-                    return await _proxy_response(resp, self.json)
+                    raw = await _read_body(resp)
+                    breaker.record(resp.status)
+                    if resp.status == 200 and _is_subscription_url(url):
+                        _share_subscription(coordinator, raw)
+                    return await _proxy_response_from_bytes(resp.status, raw, self.json)
             if method == "POST":
                 # Multipart media upload encoded as base64 in JSON (fallback when
                 # /api/.../media_upload is missing on older integration builds).
@@ -940,13 +953,20 @@ class UltraCardProxyView(HomeAssistantView):
                     )
                     return await _proxy_response_from_bytes(http_status, raw, self.json)
                 async with session.post(url, headers=headers, json=payload, timeout=aiohttp_timeout(30)) as resp:
+                    breaker.record(resp.status)
                     return await _proxy_response(resp, self.json)
             if method == "PUT":
                 async with session.put(url, headers=headers, json=payload, timeout=aiohttp_timeout(30)) as resp:
+                    breaker.record(resp.status)
                     return await _proxy_response(resp, self.json)
             if method == "DELETE":
                 async with session.delete(url, headers=headers, timeout=aiohttp_timeout(30)) as resp:
+                    breaker.record(resp.status)
                     return await _proxy_response(resp, self.json)
+        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+            breaker.record_failure()
+            _LOGGER.warning("Proxy request to ultracard.io failed: %s", err or type(err).__name__)
+            return self.json({"_status": 502, "_body": {"message": str(err) or "timeout"}}, status_code=502)
         except Exception as err:
             _LOGGER.exception("Proxy request failed: %s", err)
             return self.json({"_status": 502, "_body": {"message": str(err)}}, status_code=502)
@@ -1369,13 +1389,62 @@ class UltraCardMediaUploadView(HomeAssistantView):
         )
 
 
+async def _read_body(resp) -> bytes:
+    try:
+        return await resp.read()
+    except Exception:
+        return b""
+
+
 async def _proxy_response(resp, json_response_fn):
     """Read aiohttp response and return JSON with _status and _body for frontend."""
+    return await _proxy_response_from_bytes(resp.status, await _read_body(resp), json_response_fn)
+
+
+def _proxy_breaker(hass: HomeAssistant) -> ProxyBreaker:
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    breaker = domain_data.get("proxy_breaker")
+    if breaker is None:
+        breaker = domain_data["proxy_breaker"] = ProxyBreaker(
+            PROXY_COOLDOWN_BASE_SECONDS, PROXY_COOLDOWN_MAX_SECONDS
+        )
+    return breaker
+
+
+def _proxy_busy_response(json_response_fn, wait: float):
+    seconds = max(1, int(wait + 0.999))
+    response = json_response_fn(
+        {
+            "_status": 503,
+            "_body": {
+                "code": "ultracard_busy",
+                "message": f"ultracard.io is busy. Try again in {seconds} seconds.",
+            },
+        },
+        status_code=503,
+    )
+    response.headers["Retry-After"] = str(seconds)
+    return response
+
+
+def _is_subscription_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    return urlsplit(url).path.rstrip("/") == urlsplit(f"{API_BASE_URL}{SUBSCRIPTION_ENDPOINT}").path
+
+
+def _share_subscription(coordinator, raw: bytes) -> None:
+    """The Hub just read /subscription: use it as the coordinator's poll too."""
+    if coordinator is None:
+        return
     try:
-        raw = await resp.read()
+        data = json.loads(raw)
     except Exception:
-        raw = b""
-    return await _proxy_response_from_bytes(resp.status, raw, json_response_fn)
+        return
+    try:
+        coordinator.apply_subscription(data)
+    except Exception as err:  # pragma: no cover - never break the proxy
+        _LOGGER.debug("Could not apply proxied subscription: %s", err)
 
 
 async def _proxy_response_from_bytes(http_status: int, raw: bytes, json_response_fn):
@@ -1494,19 +1563,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     session = async_get_clientsession(hass)
     coordinator = UltraCardProCloudCoordinator(hass, session, entry)
 
+    # A restart reuses the saved tokens and, when it is not due yet, the last
+    # result, so it sends nothing to ultracard.io.
+    await coordinator.async_load_persisted()
+
     _LOGGER.debug("Attempting first data refresh...")
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady as err:
-        # First refresh failed. Distinguish bad credentials (needs the user) from
-        # transient network trouble (HA should retry with back-off). Returning
-        # False here, as older builds did, left the entry permanently failed
-        # until the next restart and hid the reason from Settings → Integrations.
+        # Bad credentials need the user. Anything else is ultracard.io or the
+        # network being down: finish setup and let the coordinator retry on its
+        # own back-off (5 min doubling). Raising here made Home Assistant retry
+        # setup about every 80 s, which during an ultracard.io outage meant every
+        # affected install hammered the stalled server.
         hass.data[DOMAIN][DATA_AUTH] = {"authenticated": False}
         cause = err.__cause__ if isinstance(err.__cause__, UpdateFailed) else err
         if coordinator.is_invalid_credentials_error(cause):
             raise ConfigEntryAuthFailed(str(cause)) from err
-        raise
+        _LOGGER.warning(
+            "Could not reach ultracard.io during setup (%s); retrying in about %d minutes",
+            cause,
+            int(coordinator.update_interval.total_seconds() // 60),
+        )
 
     _LOGGER.debug("Coordinator data after first refresh: %s", coordinator.data)
 
@@ -1593,4 +1671,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Forget the entry's tokens; unload keeps them so a reload can reuse them."""
     get_auth_state(hass.data.setdefault(DOMAIN, {})).drop(entry.entry_id)
+    await Store(hass, 1, f"{DOMAIN}.session.{entry.entry_id}").async_remove()
 

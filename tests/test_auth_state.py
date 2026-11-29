@@ -115,3 +115,19 @@ def test_refresh_keeps_the_old_refresh_token_when_none_is_returned() -> None:
     session.set_tokens("jwt-2", None, 2)
 
     assert (session.jwt_token, session.refresh_token) == ("jwt-2", "refresh-1")
+
+
+def test_proxy_breaker_opens_and_doubles_then_resets() -> None:
+    breaker = auth_state.ProxyBreaker(30, 600)
+    assert breaker.wait_seconds(now=0) == 0
+    breaker.record(503, now=0)
+    assert breaker.wait_seconds(now=0) == 30
+    breaker.record_failure(now=30)
+    assert breaker.wait_seconds(now=30) == 60
+    for _ in range(10):
+        breaker.record_failure(now=100)
+    assert breaker.wait_seconds(now=100) == 600
+    breaker.record(200, now=101)
+    assert breaker.wait_seconds(now=101) == 0
+    breaker.record(404, now=102)
+    assert breaker.wait_seconds(now=102) == 0
