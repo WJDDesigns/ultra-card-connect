@@ -5,6 +5,7 @@ import asyncio
 import datetime
 import json
 import logging
+import random
 import time
 from datetime import timedelta
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .auth_state import (
@@ -25,7 +27,9 @@ from .const import (
     DOMAIN,
     JWT_ENDPOINT,
     SUBSCRIPTION_ENDPOINT,
+    FAILURE_BACKOFF_BASE_SECONDS,
     POLL_INTERVAL_SECONDS,
+    POLL_JITTER_FRACTION,
     CONF_USERNAME,
     CONF_PASSWORD,
     GRACE_PERIOD_HOURS,
@@ -102,6 +106,18 @@ def _format_grace_remaining(seconds_remaining: float) -> str:
     return f"{minutes:.0f} minutes"
 
 
+STORE_VERSION = 1
+
+
+def _subscription_summary(subscription_data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "tier": subscription_data.get("tier", "free"),
+        "status": subscription_data.get("status", "expired"),
+        "expires": subscription_data.get("expires"),
+        "features": subscription_data.get("features", {}),
+    }
+
+
 class UltraCardProCloudCoordinator(DataUpdateCoordinator):
     """Class to manage fetching Ultra Card Connect data."""
 
@@ -128,6 +144,15 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
         self._last_successful_data: dict[str, Any] | None = None
         self._last_successful_time: float = 0
 
+        # Sign-in state and the last good result are kept on disk so a Home
+        # Assistant restart neither signs in again nor polls before it is due.
+        self._store: Store = Store(
+            hass, STORE_VERSION, f"{DOMAIN}.session.{entry.entry_id}", private=True
+        )
+        self._serve_persisted_once = False
+        self._poll_used_cache = False
+        self._consecutive_failures = 0
+
         # Pass the entry explicitly: relying on the ContextVar was deprecated in
         # HA 2024.11 and removed later.
         super().__init__(
@@ -137,6 +162,118 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
             name="Ultra Card Connect",
             update_interval=timedelta(seconds=POLL_INTERVAL_SECONDS),
         )
+
+    # ---- persistence and scheduling -------------------------------------
+
+    async def async_load_persisted(self) -> None:
+        """Restore tokens, profile and the last good result saved by a previous run."""
+        try:
+            data = await self._store.async_load()
+        except Exception as err:  # pragma: no cover - corrupt file, start fresh
+            _LOGGER.debug("Ignoring unreadable session store: %s", err)
+            return
+        if not isinstance(data, dict):
+            return
+        username = (self.entry.data or {}).get(CONF_USERNAME)
+        if not username or data.get("username") != username:
+            return
+        session = self._session
+        if not session.jwt_token and data.get("jwt_token"):
+            session.set_tokens(
+                data["jwt_token"], data.get("refresh_token"), int(data.get("token_expires_at") or 0)
+            )
+            if isinstance(data.get("profile"), dict):
+                session.store_profile(data["profile"], float(data.get("profile_fetched_at") or 0))
+        if not session.connected_at:
+            session.connected_at = data.get("connected_at")
+        result = data.get("last_result")
+        saved_at = float(data.get("last_result_time") or 0)
+        if isinstance(result, dict) and result.get("authenticated") and saved_at:
+            self._last_successful_data = result
+            self._last_successful_time = saved_at
+            self._serve_persisted_once = True
+
+    def _persist(self) -> None:
+        """Write the session to disk a few seconds from now (writes are coalesced)."""
+        self._store.async_delay_save(self._persist_data, 5)
+
+    def _persist_data(self) -> dict[str, Any]:
+        session = self._session
+        return {
+            "username": session.username,
+            "jwt_token": session.jwt_token,
+            "refresh_token": session.refresh_token,
+            "token_expires_at": session.token_expires_at,
+            "profile": session.profile,
+            "profile_fetched_at": session.profile_fetched_at,
+            "connected_at": session.connected_at,
+            "last_result": self._last_successful_data,
+            "last_result_time": self._last_successful_time,
+        }
+
+    async def async_clear_persisted(self) -> None:
+        """Forget the saved session (sign-out, account change, entry removed)."""
+        await self._store.async_remove()
+
+    def _set_next_poll(self, seconds: float) -> None:
+        spread = seconds * POLL_JITTER_FRACTION
+        self.update_interval = timedelta(seconds=max(60.0, seconds + random.uniform(-spread, spread)))
+
+    def _cached_startup_result(self) -> dict[str, Any] | None:
+        """After a restart, reuse the saved result if it is not due for a poll yet."""
+        if not self._serve_persisted_once:
+            return None
+        self._serve_persisted_once = False
+        age = time.time() - self._last_successful_time
+        if not self._last_successful_data or not 0 <= age < POLL_INTERVAL_SECONDS:
+            return None
+        if not self._jwt_token or int(time.time()) >= self._token_expires_at - 300:
+            return None
+        _LOGGER.debug("Using the saved subscription result (%.0f s old)", age)
+        self._set_next_poll(POLL_INTERVAL_SECONDS - age)
+        return self._last_successful_data
+
+    def apply_subscription(self, subscription_data: dict[str, Any]) -> None:
+        """Take a /subscription answer fetched elsewhere (the Hub proxy) as this poll's result."""
+        if not isinstance(subscription_data, dict) or not self.data or not self.data.get("authenticated"):
+            return
+        result = {
+            **self.data,
+            "last_poll": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "subscription": _subscription_summary(subscription_data),
+        }
+        self._last_successful_data = result.copy()
+        self._last_successful_time = time.time()
+        self._persist()
+        self.async_set_updated_data(result)
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Poll, then pick when the next poll happens (jittered, backed off on failure)."""
+        cached = self._cached_startup_result()
+        if cached is not None:
+            return cached
+        self._poll_used_cache = False
+        try:
+            result = await self._async_poll()
+        except Exception:
+            self._note_failure()
+            raise
+        if self._poll_used_cache:
+            self._note_failure()
+        else:
+            self._consecutive_failures = 0
+            self._set_next_poll(POLL_INTERVAL_SECONDS)
+            if result.get("authenticated"):
+                self._persist()
+        return result
+
+    def _note_failure(self) -> None:
+        self._consecutive_failures += 1
+        wait = min(
+            FAILURE_BACKOFF_BASE_SECONDS * 2 ** (self._consecutive_failures - 1),
+            POLL_INTERVAL_SECONDS,
+        )
+        self._set_next_poll(wait)
 
     # Tokens live on the shared AuthSession so a setup retry or reload reuses
     # them instead of signing in again.
@@ -183,6 +320,7 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
         self._last_error = None
         self._last_successful_data = None
         self._last_successful_time = 0
+        self._serve_persisted_once = False
 
     def is_invalid_credentials_error(self, err: Exception) -> bool:
         """Public wrapper so setup code can classify first-refresh failures."""
@@ -200,6 +338,7 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
         grace_remaining = GRACE_PERIOD_SECONDS - grace_elapsed
         
         if grace_remaining > 0:
+            self._poll_used_cache = True
             _LOGGER.warning(
                 "⏳ Server unreachable, using cached auth (%s remaining in grace period)",
                 _format_grace_remaining(grace_remaining)
@@ -291,9 +430,11 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
                 await self._refresh_jwt_token(allow_sign_in=False)
             except UpdateFailed as err:
                 _LOGGER.debug("Token refresh for proxy request failed: %s", err)
+            else:
+                self._persist()
             return self._jwt_token
 
-    async def _async_update_data(self) -> dict[str, Any]:
+    async def _async_poll(self) -> dict[str, Any]:
         """Fetch data from API."""
         try:
             _LOGGER.debug("🔄 Starting data update cycle")
@@ -342,12 +483,7 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
                 "display_name": user_data.get("display_name") or user_data.get("name"),
                 "connected_at": self._session.connected_at,
                 "last_poll": now_iso,
-                "subscription": {
-                    "tier": subscription_data.get("tier", "free"),
-                    "status": subscription_data.get("status", "expired"),
-                    "expires": subscription_data.get("expires"),
-                    "features": subscription_data.get("features", {}),
-                },
+                "subscription": _subscription_summary(subscription_data),
             }
             
             # Reset failure bookkeeping on success
@@ -535,7 +671,7 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
                         self._last_error = (
                             f"ultracard.io returned HTTP {response.status} during sign-in."
                         )
-                        if attempt < MAX_RETRIES - 1:
+                        if attempt < MAX_RETRIES - 1 and response.status < 500:
                             await asyncio.sleep(RETRY_DELAY * (attempt + 1))
                             continue
                         raise UpdateFailed(f"Authentication failed: {response.status}")
@@ -710,7 +846,9 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
                     
                     if not (200 <= response.status < 300):
                         _LOGGER.error("❌ Failed to fetch user profile: %s - %s", response.status, response_text[:200])
-                        if attempt < MAX_RETRIES - 1:
+                        # A 5xx means ultracard.io is struggling; asking again
+                        # two seconds later only adds to the pile.
+                        if attempt < MAX_RETRIES - 1 and response.status < 500:
                             await asyncio.sleep(RETRY_DELAY * (attempt + 1))
                             continue
                         raise UpdateFailed(f"Failed to fetch user profile: {response.status}")
@@ -769,7 +907,9 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
                     
                     if not (200 <= response.status < 300):
                         _LOGGER.error("❌ Failed to fetch subscription: %s - %s", response.status, response_text[:200])
-                        if attempt < MAX_RETRIES - 1:
+                        # A 5xx means ultracard.io is struggling; asking again
+                        # two seconds later only adds to the pile.
+                        if attempt < MAX_RETRIES - 1 and response.status < 500:
                             await asyncio.sleep(RETRY_DELAY * (attempt + 1))
                             continue
                         raise UpdateFailed(f"Failed to fetch subscription: {response.status}")
@@ -956,4 +1096,5 @@ class UltraCardProCloudCoordinator(DataUpdateCoordinator):
         # Clear local tokens, the stale reauth flag / last error, and the
         # grace-period cache (otherwise Pro access could survive a sign-out).
         self.reset_auth_state()
+        await self.async_clear_persisted()
         _LOGGER.debug("✅ Local auth state cleared")

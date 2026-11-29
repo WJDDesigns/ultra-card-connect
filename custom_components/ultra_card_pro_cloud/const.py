@@ -10,7 +10,21 @@ SUBSCRIPTION_ENDPOINT = "/ultra-card/v1/subscription"
 # Update intervals
 # How often the coordinator polls /subscription. The JWT has its own expiry and
 # is refreshed 5 minutes before it, independently of this interval.
-POLL_INTERVAL_SECONDS = 3300  # 55 minutes
+# Every install polls ultracard.io, a WordPress site on shared hosting, so keep
+# this long: the Hub's Account tab and sign-in still refresh the tier at once.
+POLL_INTERVAL_SECONDS = 3 * 3600  # 3 hours
+# Each wait is spread by this fraction either way so installs that restarted
+# together (HA update day, an ultracard.io outage) do not stay in step.
+POLL_JITTER_FRACTION = 0.2
+# After a failed poll wait this long, doubling per failure up to the poll interval.
+# Home Assistant's own setup retry would come back every ~80 s instead.
+FAILURE_BACKOFF_BASE_SECONDS = 300
+
+# Proxy circuit breaker: after ultracard.io times out or answers 5xx, refuse
+# proxied calls for this long (doubling per failure) instead of piling up
+# requests on a server that is already stalled.
+PROXY_COOLDOWN_BASE_SECONDS = 30
+PROXY_COOLDOWN_MAX_SECONDS = 600
 
 # Proxy hardening — only these API paths may be forwarded with the shared JWT
 PROXY_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE"})

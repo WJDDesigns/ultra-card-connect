@@ -132,3 +132,93 @@ async def test_validated_credentials_are_reused_by_the_entry(hass, entry, aiocli
 
     assert data["authenticated"]
     assert calls_to(aioclient_mock, TOKEN_URL, "POST") == 1
+
+
+def _restart(hass, entry) -> UltraCardProCloudCoordinator:
+    """Drop in-memory auth state, as a Home Assistant restart would."""
+    hass.data.pop(DOMAIN, None)
+    return _coordinator(hass, entry)
+
+
+async def test_restart_reuses_saved_session_without_any_request(hass, entry, aioclient_mock):
+    aioclient_mock.post(TOKEN_URL, json={"token": make_jwt(), "refresh_token": "r"})
+    aioclient_mock.get(ME_URL, json=PROFILE)
+    aioclient_mock.get(SUB_URL, json=SUBSCRIPTION)
+    first = _coordinator(hass, entry)
+    await first._async_update_data()
+    await first._store.async_save(first._persist_data())
+    calls_before = len(aioclient_mock.mock_calls)
+
+    second = _restart(hass, entry)
+    await second.async_load_persisted()
+    data = await second._async_update_data()
+
+    assert data["authenticated"] and data["subscription"]["tier"] == "pro"
+    assert len(aioclient_mock.mock_calls) == calls_before
+    # The next poll is due when the saved one would have been, not right away.
+    assert second.update_interval.total_seconds() > 3600
+
+
+async def test_restart_with_old_result_polls_subscription_only(hass, entry, aioclient_mock):
+    aioclient_mock.post(TOKEN_URL, json={"token": make_jwt(), "refresh_token": "r"})
+    aioclient_mock.get(ME_URL, json=PROFILE)
+    aioclient_mock.get(SUB_URL, json=SUBSCRIPTION)
+    first = _coordinator(hass, entry)
+    await first._async_update_data()
+    first._last_successful_time -= 4 * 3600
+    await first._store.async_save(first._persist_data())
+
+    second = _restart(hass, entry)
+    await second.async_load_persisted()
+    await second._async_update_data()
+
+    assert calls_to(aioclient_mock, TOKEN_URL, "POST") == 1
+    assert calls_to(aioclient_mock, ME_URL) == 1
+    assert calls_to(aioclient_mock, SUB_URL) == 2
+
+
+async def test_saved_session_for_another_account_is_ignored(hass, entry, aioclient_mock):
+    aioclient_mock.post(TOKEN_URL, json={"token": make_jwt(), "refresh_token": "r"})
+    aioclient_mock.get(ME_URL, json=PROFILE)
+    aioclient_mock.get(SUB_URL, json=SUBSCRIPTION)
+    first = _coordinator(hass, entry)
+    await first._async_update_data()
+    saved = first._persist_data()
+    saved["username"] = "someone-else"
+    await first._store.async_save(saved)
+
+    second = _restart(hass, entry)
+    await second.async_load_persisted()
+    await second._async_update_data()
+
+    assert calls_to(aioclient_mock, TOKEN_URL, "POST") == 2
+
+
+async def test_server_error_is_not_retried_and_polls_back_off(hass, entry, aioclient_mock):
+    _seed_tokens(hass, entry)
+    aioclient_mock.get(ME_URL, json=PROFILE)
+    aioclient_mock.get(SUB_URL, status=503, json={})
+    coordinator = _coordinator(hass, entry)
+
+    waits = []
+    for _ in range(3):
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+        waits.append(coordinator.update_interval.total_seconds())
+
+    assert calls_to(aioclient_mock, SUB_URL) == 3
+    # 5 min, 10 min, 20 min, each within the ±20 % jitter.
+    assert 240 <= waits[0] <= 360
+    assert 480 <= waits[1] <= 720
+    assert 960 <= waits[2] <= 1440
+
+
+async def test_successful_poll_waits_about_three_hours(hass, entry, aioclient_mock):
+    _seed_tokens(hass, entry)
+    aioclient_mock.get(ME_URL, json=PROFILE)
+    aioclient_mock.get(SUB_URL, json=SUBSCRIPTION)
+    coordinator = _coordinator(hass, entry)
+
+    await coordinator._async_update_data()
+
+    assert 0.8 * 3 * 3600 <= coordinator.update_interval.total_seconds() <= 1.2 * 3 * 3600

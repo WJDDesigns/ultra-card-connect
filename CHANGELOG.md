@@ -4,6 +4,12 @@ All notable changes to Ultra Card Connect will be documented in this file.
 
 ## [Unreleased]
 
+### 🔧 Improvements
+
+- **Much lighter on ultracard.io** - Connect now checks your subscription every 3 hours instead of every 55 minutes, spread out a little per install. Opening the Hub's Account tab still updates your plan right away
+- **Restarts don't sign in again** - Your ultracard.io session and last subscription check are kept across Home Assistant restarts, so a restart sends nothing to ultracard.io until the next check is due
+- **Gentler during ultracard.io outages** - Failed checks wait 5 minutes, then 10, 20 and so on (up to 3 hours) instead of retrying every minute or so, server errors are no longer retried straight away, and the Hub briefly pauses its requests while ultracard.io is struggling
+
 ## [1.12.6] - 2026-11-23
 
 Brings the bundled Hub up to Ultra Card 3.14.6 stable. Nothing needs to be reconfigured.

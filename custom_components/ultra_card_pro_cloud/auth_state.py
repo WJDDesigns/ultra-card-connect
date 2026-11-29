@@ -157,3 +157,39 @@ def sign_in_wait_message(seconds: float) -> str:
         "ultracard.io is limiting sign-ins from this network. "
         f"Ultra Card Connect will try again in about {minutes} {unit}."
     )
+
+
+# Statuses that mean ultracard.io (or the edge in front of it) is overloaded.
+OVERLOAD_STATUSES = frozenset({429, 500, 502, 503, 504, 507, 508, 520, 521, 522, 523, 524})
+
+
+@dataclass
+class ProxyBreaker:
+    """Stops the Hub proxy from forwarding while ultracard.io is struggling.
+
+    Every open dashboard tab can call the proxy. When ultracard.io stalls, each
+    of those calls would hold a PHP worker for up to 30 s, so after one failure
+    the proxy answers 503 locally for a cool-off that doubles per failure.
+    """
+
+    base_seconds: float
+    max_seconds: float
+    failures: int = 0
+    open_until: float = 0.0
+
+    def wait_seconds(self, now: float | None = None) -> float:
+        now = time.time() if now is None else now
+        return max(0.0, self.open_until - now)
+
+    def record(self, status: int, now: float | None = None) -> None:
+        if status in OVERLOAD_STATUSES:
+            self.record_failure(now)
+        else:
+            self.failures = 0
+            self.open_until = 0.0
+
+    def record_failure(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        self.failures += 1
+        cooldown = min(self.base_seconds * 2 ** (self.failures - 1), self.max_seconds)
+        self.open_until = max(self.open_until, now + cooldown)
