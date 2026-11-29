@@ -2,7 +2,11 @@
 
 All notable changes to Ultra Card Connect will be documented in this file.
 
-## [Unreleased]
+## [1.12.7] - 2026-11-29
+
+Makes Connect much lighter on ultracard.io, so the server stays quick for everyone. Nothing needs to be reconfigured.
+
+**After updating:** restart Home Assistant.
 
 ### 🔧 Improvements
 
