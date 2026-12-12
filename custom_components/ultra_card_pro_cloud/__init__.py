@@ -77,6 +77,7 @@ from .helpers import (
     normalize_smart_connector_preference,
     normalize_proxy_payload,
     safe_upload_filename,
+    sanitize_light_settings,
     store_user_colors,
 )
 
@@ -702,7 +703,8 @@ THEME_ID_MAX_LENGTH = 128
 
 
 class UltraCardThemeSettingsView(HomeAssistantView):
-    """GET/POST /api/ultra_card_pro_cloud/theme_settings — global default theme.
+    """GET/POST /api/ultra_card_pro_cloud/theme_settings — global default theme
+    and the Liquid Glass light & glass settings (``global_light``).
 
     Ultra Card 3.10+ syncs the global theme default here so every browser and
     every user on this Home Assistant sees the same look. Reads are open to any
@@ -719,7 +721,13 @@ class UltraCardThemeSettingsView(HomeAssistantView):
         store = Store(hass, THEME_SETTINGS_STORAGE_VERSION, THEME_SETTINGS_STORAGE_KEY)
         data = await store.async_load()
         theme = data.get("global_theme") if isinstance(data, dict) else ""
-        return self.json({"global_theme": theme if isinstance(theme, str) else ""})
+        light = data.get("global_light") if isinstance(data, dict) else None
+        return self.json(
+            {
+                "global_theme": theme if isinstance(theme, str) else "",
+                "global_light": sanitize_light_settings(light),
+            }
+        )
 
     async def post(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
@@ -741,8 +749,16 @@ class UltraCardThemeSettingsView(HomeAssistantView):
             return self.json({"error": "global_theme must be a short string"}, status_code=400)
         theme = theme.strip()
         store = Store(hass, THEME_SETTINGS_STORAGE_VERSION, THEME_SETTINGS_STORAGE_KEY)
-        await store.async_save({"global_theme": theme})
-        return self.json({"success": True, "global_theme": theme})
+        if "global_light" in body:
+            light = sanitize_light_settings(body.get("global_light"))
+        else:
+            # Older cards send only the theme: keep the stored light settings.
+            existing = await store.async_load()
+            light = sanitize_light_settings(
+                existing.get("global_light") if isinstance(existing, dict) else None
+            )
+        await store.async_save({"global_theme": theme, "global_light": light})
+        return self.json({"success": True, "global_theme": theme, "global_light": light})
 
 
 # Shared "Linked Row" blocks (instance-wide, shared by every Ultra Card on this HA)

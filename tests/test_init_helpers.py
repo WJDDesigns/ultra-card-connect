@@ -118,3 +118,28 @@ def test_decode_feed_bytes() -> None:
     assert "Grüße" in helpers.decode_feed_bytes(utf, "text/xml; charset=bogus-charset")
     assert "Mozilla/5.0" in helpers.FEED_REQUEST_HEADERS["User-Agent"]
 
+
+
+def test_sanitize_light_settings_keeps_known_clamped_values() -> None:
+    assert helpers.sanitize_light_settings(None) == {}
+    assert helpers.sanitize_light_settings(
+        {
+            "source": "moon",
+            "quality": "full",
+            "refraction": "strong",
+            "opacity": 5,
+            "blur": 99,
+            "rim": True,
+            "angle": 45.4,
+            "tint_entity": " light.desk ",
+            "weather_entity": "",
+            "extra": 1,
+        }
+    ) == {
+        "quality": "full",
+        "refraction": "strong",
+        "opacity": 10,
+        "blur": 40,
+        "angle": 45,
+        "tint_entity": "light.desk",
+    }
