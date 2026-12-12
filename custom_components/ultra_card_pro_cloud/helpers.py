@@ -367,3 +367,42 @@ def is_private_address(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return not ip.is_global or ip.is_multicast
+
+
+# Global Liquid Glass light & glass settings (Ultra Card 3.14.7+). Mirrors the
+# card's sanitizeLightConfig: only known keys, clamped, unset = theme default.
+_LIGHT_CHOICES = {
+    "source": ("fixed", "sun", "pointer", "tilt"),
+    "quality": ("auto", "full", "matte"),
+    "refraction": ("off", "soft", "normal", "strong"),
+}
+_LIGHT_RANGES = {
+    "angle": (0, 360),
+    "tint_strength": (0, 100),
+    "opacity": (10, 100),
+    "blur": (0, 40),
+    "rim": (0, 200),
+}
+_LIGHT_ENTITIES = ("sun_entity", "weather_entity", "tint_entity")
+
+
+def sanitize_light_settings(raw: Any) -> dict[str, Any]:
+    """Return a clean copy of the global light settings, dropping anything unknown."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, choices in _LIGHT_CHOICES.items():
+        if raw.get(key) in choices:
+            out[key] = raw[key]
+    for key, (low, high) in _LIGHT_RANGES.items():
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if value != value:  # NaN
+            continue
+        out[key] = round(min(high, max(low, value)))
+    for key in _LIGHT_ENTITIES:
+        value = raw.get(key)
+        if isinstance(value, str) and 0 < len(value.strip()) <= 255:
+            out[key] = value.strip()
+    return out
