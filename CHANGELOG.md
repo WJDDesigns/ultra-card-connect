@@ -2,6 +2,20 @@
 
 All notable changes to Ultra Card Connect will be documented in this file.
 
+## [1.13.0] - 2026-12-13
+
+Saves Ultra Card's new global Light & glass settings and brings the bundled Hub up to Ultra Card 3.14.7-beta7. Nothing needs to be reconfigured.
+
+**After updating:** restart Home Assistant.
+
+### 🚀 New Features
+
+- **Light & glass settings are saved for every device** - The Liquid Glass opacity, blur, refraction, rim light and tint you set in the Hub under Themes are stored in Home Assistant with your global theme, so every browser and phone uses the same glass. Older Connect versions kept them per browser
+
+### 🔧 Improvements
+
+- **Updated the bundled Hub to Ultra Card 3.14.7-beta7** - The Hub's Themes tab has the new Light & glass settings with a live preview and a Light / Dark switch, translated into every language
+
 ## [1.12.7] - 2026-11-29
 
 Makes Connect much lighter on ultracard.io, so the server stays quick for everyone. Nothing needs to be reconfigured.
