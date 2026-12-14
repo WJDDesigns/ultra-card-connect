@@ -2,6 +2,16 @@
 
 All notable changes to Ultra Card Connect will be documented in this file.
 
+## [1.13.1] - 2026-12-14
+
+Brings the bundled Hub up to Ultra Card 3.14.7-beta8. Nothing needs to be reconfigured.
+
+**After updating:** restart Home Assistant.
+
+### 🔧 Improvements
+
+- **Updated the bundled Hub to Ultra Card 3.14.7-beta8** - The Hub's Themes tab has the new Metallic light settings (a fixed angle or the real sun), and shows light settings only when Liquid Glass or Metallic is your theme
+
 ## [1.13.0] - 2026-12-13
 
 Saves Ultra Card's new global Light & glass settings and brings the bundled Hub up to Ultra Card 3.14.7-beta7. Nothing needs to be reconfigured.
