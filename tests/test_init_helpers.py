@@ -143,3 +143,10 @@ def test_sanitize_light_settings_keeps_known_clamped_values() -> None:
         "angle": 45,
         "tint_entity": "light.desk",
     }
+
+
+def test_sanitize_light_settings_keeps_a_hex_tint_colour() -> None:
+    assert helpers.sanitize_light_settings(
+        {"tint_color": "#7AA7FF", "tint_opacity": 140}
+    ) == {"tint_color": "#7aa7ff", "tint_opacity": 100}
+    assert helpers.sanitize_light_settings({"tint_color": "red; x"}) == {}

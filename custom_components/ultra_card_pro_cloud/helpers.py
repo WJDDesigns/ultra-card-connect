@@ -379,11 +379,13 @@ _LIGHT_CHOICES = {
 _LIGHT_RANGES = {
     "angle": (0, 360),
     "tint_strength": (0, 100),
+    "tint_opacity": (0, 100),
     "opacity": (10, 100),
     "blur": (0, 40),
     "rim": (0, 200),
 }
 _LIGHT_ENTITIES = ("sun_entity", "weather_entity", "tint_entity")
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def sanitize_light_settings(raw: Any) -> dict[str, Any]:
@@ -405,4 +407,7 @@ def sanitize_light_settings(raw: Any) -> dict[str, Any]:
         value = raw.get(key)
         if isinstance(value, str) and 0 < len(value.strip()) <= 255:
             out[key] = value.strip()
+    color = raw.get("tint_color")
+    if isinstance(color, str) and _HEX_COLOR.fullmatch(color):
+        out["tint_color"] = color.lower()
     return out
