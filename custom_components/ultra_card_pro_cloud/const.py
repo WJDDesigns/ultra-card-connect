@@ -58,6 +58,8 @@ ERROR_BOT_CHALLENGE = "bot_challenge"
 # Served directly from this integration's www/ folder — no dependency on the
 # Ultra Card HACS frontend card being installed separately.
 PANEL_URL_PATH = "ultra-card-hub"
+STUDIO_PANEL_URL_PATH = "uc-studio"
+STUDIO_PANEL_CUSTOM_ELEMENT = "uc-studio-panel"
 PANEL_STATIC_URL_PATH = "/ultra_card_pro_cloud_panel"
 PANEL_JS_URL = "/ultra_card_pro_cloud_panel/ultra-card-panel.js"
 PANEL_CUSTOM_ELEMENT = "ultra-card-panel"

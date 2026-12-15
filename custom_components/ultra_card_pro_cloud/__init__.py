@@ -34,6 +34,8 @@ from .const import (
     ERROR_RATE_LIMITED,
     INTEGRATION_VERSION,
     PANEL_URL_PATH,
+    STUDIO_PANEL_CUSTOM_ELEMENT,
+    STUDIO_PANEL_URL_PATH,
     PANEL_JS_URL,
     PANEL_STATIC_URL_PATH,
     PANEL_CUSTOM_ELEMENT,
@@ -1541,28 +1543,50 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         try:
             panel_meta = await hass.async_add_executor_job(_read_panel_asset_meta)
             module_url = f"{PANEL_JS_URL}?v={_panel_cache_buster(panel_meta)}"
+            panel_config = {
+                "_panel_custom": {
+                    "name": PANEL_CUSTOM_ELEMENT,
+                    # module_url only: the bundle is an ES module (uses
+                    # import.meta), so a parallel classic-script load via
+                    # js_url always failed with a syntax error.
+                    "module_url": module_url,
+                    "embed_iframe": False,
+                    "trust_external": False,
+                }
+            }
+            frontend.async_register_built_in_panel(
+                hass,
+                component_name="custom",
+                sidebar_title="Ultra Card",
+                sidebar_icon="mdi:cards",
+                sidebar_default_visible=True,
+                frontend_url_path=PANEL_URL_PATH,
+                config=panel_config,
+                require_admin=False,
+            )
+            # UC Studio, the full-page dashboard editor, is its own sidebar
+            # entry. It is a second element in the same bundle.
             frontend.async_register_built_in_panel(
                 hass,
                 component_name="custom",
                 sidebar_title="UC Studio",
-                sidebar_icon="mdi:cards",
+                sidebar_icon="mdi:pencil-ruler",
                 sidebar_default_visible=True,
-                frontend_url_path=PANEL_URL_PATH,
+                frontend_url_path=STUDIO_PANEL_URL_PATH,
                 config={
                     "_panel_custom": {
-                        "name": PANEL_CUSTOM_ELEMENT,
-                        # module_url only: the bundle is an ES module (uses
-                        # import.meta), so a parallel classic-script load via
-                        # js_url always failed with a syntax error.
-                        "module_url": module_url,
-                        "embed_iframe": False,
-                        "trust_external": False,
+                        **panel_config["_panel_custom"],
+                        "name": STUDIO_PANEL_CUSTOM_ELEMENT,
                     }
                 },
                 require_admin=False,
             )
             hass.data[DOMAIN]["_panel_registered"] = True
-            _LOGGER.info("Registered Ultra Card Hub panel at /%s (sidebar title: UC Studio)", PANEL_URL_PATH)
+            _LOGGER.info(
+                "Registered Ultra Card Hub panel at /%s and UC Studio at /%s",
+                PANEL_URL_PATH,
+                STUDIO_PANEL_URL_PATH,
+            )
         except Exception as panel_err:
             _LOGGER.exception("Could not register Ultra Card Hub panel: %s", panel_err)
 
