@@ -1544,7 +1544,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             frontend.async_register_built_in_panel(
                 hass,
                 component_name="custom",
-                sidebar_title="Ultra Card",
+                sidebar_title="UC Studio",
                 sidebar_icon="mdi:cards",
                 sidebar_default_visible=True,
                 frontend_url_path=PANEL_URL_PATH,
@@ -1562,7 +1562,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 require_admin=False,
             )
             hass.data[DOMAIN]["_panel_registered"] = True
-            _LOGGER.info("Registered Ultra Card Hub panel at /%s (sidebar title: Ultra Card)", PANEL_URL_PATH)
+            _LOGGER.info("Registered Ultra Card Hub panel at /%s (sidebar title: UC Studio)", PANEL_URL_PATH)
         except Exception as panel_err:
             _LOGGER.exception("Could not register Ultra Card Hub panel: %s", panel_err)
 
