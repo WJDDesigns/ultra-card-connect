@@ -411,3 +411,48 @@ def sanitize_light_settings(raw: Any) -> dict[str, Any]:
     if isinstance(color, str) and _HEX_COLOR.fullmatch(color):
         out["tint_color"] = color.lower()
     return out
+
+
+# The card bundle carries its own version as one string literal ("3.14.7-beta9").
+# Library versions in the bundle use a one-digit minor ("3.4.17"), so a minor of
+# two or more digits picks out the card's own version.
+_CARD_VERSION_RE = re.compile(rb'"(\d+\.\d{2,}\.\d+(?:-[A-Za-z]+[0-9.]*)?)"')
+_PRERELEASE_RE = re.compile(r"-(?:alpha|beta|rc)", re.IGNORECASE)
+
+
+def card_version_from_bundle(data: bytes) -> str | None:
+    """Return the Ultra Card version string found in ultra-card.js, if any."""
+    match = _CARD_VERSION_RE.search(data or b"")
+    return match.group(1).decode("ascii", "replace") if match else None
+
+
+def is_prerelease_version(version: str | None) -> bool:
+    """True for alpha, beta and rc versions such as 3.14.7-beta9."""
+    return bool(version) and bool(_PRERELEASE_RE.search(version))
+
+
+def card_bundle_paths(config_dir: str, resources: Any = None) -> list[str]:
+    """Where ultra-card.js may live, most likely first.
+
+    `resources` is the parsed .storage/lovelace_resources file (or None). A
+    resource URL under /local/ or /hacsfiles/ maps to a file in config/www.
+    """
+    import os
+
+    www = os.path.join(config_dir, "www")
+    paths: list[str] = []
+    items = []
+    if isinstance(resources, dict):
+        items = (resources.get("data") or {}).get("items") or []
+    for item in items:
+        url = str((item or {}).get("url") or "").split("?", 1)[0]
+        if not url.endswith("ultra-card.js"):
+            continue
+        for prefix, base in (("/local/", www), ("/hacsfiles/", os.path.join(www, "community"))):
+            if url.startswith(prefix):
+                rel = url[len(prefix):]
+                if ".." not in rel.split("/"):
+                    paths.append(os.path.join(base, *rel.split("/")))
+    paths.append(os.path.join(www, "community", "Ultra-Card", "ultra-card.js"))
+    seen: set[str] = set()
+    return [p for p in paths if not (p in seen or seen.add(p))]

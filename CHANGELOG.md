@@ -10,7 +10,7 @@ Adds the UC Studio sidebar entry, keeps your Liquid Glass tint colour, and bring
 
 ### 🚀 New Features
 
-- **UC Studio in your sidebar** - A new UC Studio entry opens the full-page dashboard editor from Ultra Card 3.14.7-beta9. The Ultra Card entry still opens the Hub
+- **UC Studio in your sidebar** - A new UC Studio entry opens the full-page dashboard editor from Ultra Card 3.14.7-beta9. While Studio is in preview it only shows when a beta Ultra Card is installed (checked when Home Assistant starts). The Ultra Card entry still opens the Hub
 
 ### 🔧 Improvements
 

@@ -150,3 +150,35 @@ def test_sanitize_light_settings_keeps_a_hex_tint_colour() -> None:
         {"tint_color": "#7AA7FF", "tint_opacity": 140}
     ) == {"tint_color": "#7aa7ff", "tint_opacity": 100}
     assert helpers.sanitize_light_settings({"tint_color": "red; x"}) == {}
+
+
+def test_card_version_from_bundle_picks_card_version():
+    card_version_from_bundle = helpers.card_version_from_bundle
+    is_prerelease_version = helpers.is_prerelease_version
+
+    beta = b'x="1.0.0";y="3.4.17";n.d(e,["x",0,"3.14.7-beta9"]);z="3.3.2"'
+    stable = b'x="1.0.0";a="3.14.6";b="3.14.6";y="3.4.17"'
+    assert card_version_from_bundle(beta) == "3.14.7-beta9"
+    assert card_version_from_bundle(stable) == "3.14.6"
+    assert card_version_from_bundle(b'"1.0.0"') is None
+    assert is_prerelease_version("3.14.7-beta9")
+    assert is_prerelease_version("3.15.0-rc1")
+    assert not is_prerelease_version("3.14.6")
+    assert not is_prerelease_version(None)
+
+
+def test_card_bundle_paths_from_resources():
+    card_bundle_paths = helpers.card_bundle_paths
+
+    res = {"data": {"items": [
+        {"url": "/hacsfiles/Ultra-Card/ultra-card.js?hacstag=123"},
+        {"url": "/local/custom/ultra-card.js"},
+        {"url": "/local/../secret/ultra-card.js"},
+        {"url": "/hacsfiles/other/other.js"},
+    ]}}
+    paths = card_bundle_paths("/config", res)
+    assert paths == [
+        "/config/www/community/Ultra-Card/ultra-card.js",
+        "/config/www/custom/ultra-card.js",
+    ]
+    assert card_bundle_paths("/config") == ["/config/www/community/Ultra-Card/ultra-card.js"]

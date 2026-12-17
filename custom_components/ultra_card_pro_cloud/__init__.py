@@ -62,6 +62,9 @@ from .linked_rows import (
     upsert_row as linked_rows_upsert,
 )
 from .helpers import (
+    card_bundle_paths,
+    card_version_from_bundle,
+    is_prerelease_version,
     build_local_smart_preset,
     build_smart_tier_access,
     extract_conversation_text,
@@ -1297,6 +1300,31 @@ class UltraCardDiagnosticsView(HomeAssistantView):
         return self.json(report, status_code=200)
 
 
+def _read_installed_card_version(config_dir: str) -> str | None:
+    """Version of the installed Ultra Card (blocking; run in executor).
+
+    Looks at the card's Lovelace resource and the default HACS / Marketplace
+    folder. Returns None when the card file can't be found or read.
+    """
+    resources = None
+    try:
+        res_file = Path(config_dir) / ".storage" / "lovelace_resources"
+        if res_file.exists():
+            resources = json.loads(res_file.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - best effort only
+        resources = None
+    for candidate in card_bundle_paths(config_dir, resources):
+        try:
+            path = Path(candidate)
+            if path.is_file():
+                version = card_version_from_bundle(path.read_bytes())
+                if version:
+                    return version
+        except Exception:  # noqa: BLE001 - try the next place
+            continue
+    return None
+
+
 def _read_panel_asset_meta() -> dict[str, Any]:
     """Read optional panel-assets.json metadata (blocking; run in executor)."""
     manifest = Path(__file__).parent / "www" / "panel-assets.json"
@@ -1565,27 +1593,38 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 require_admin=False,
             )
             # UC Studio, the full-page dashboard editor, is its own sidebar
-            # entry. It is a second element in the same bundle.
-            frontend.async_register_built_in_panel(
-                hass,
-                component_name="custom",
-                sidebar_title="UC Studio",
-                sidebar_icon="mdi:pencil-ruler",
-                sidebar_default_visible=True,
-                frontend_url_path=STUDIO_PANEL_URL_PATH,
-                config={
-                    "_panel_custom": {
-                        **panel_config["_panel_custom"],
-                        "name": STUDIO_PANEL_CUSTOM_ELEMENT,
-                    }
-                },
-                require_admin=False,
+            # entry. It is a second element in the same bundle. While Studio
+            # is in preview it only shows when a beta Ultra Card is installed.
+            card_version = await hass.async_add_executor_job(
+                _read_installed_card_version, hass.config.config_dir
             )
+            show_studio = is_prerelease_version(card_version)
+            _LOGGER.info(
+                "Installed Ultra Card version: %s (UC Studio %s)",
+                card_version or "not found",
+                "shown" if show_studio else "hidden until a beta card is installed",
+            )
+            if show_studio:
+                frontend.async_register_built_in_panel(
+                    hass,
+                    component_name="custom",
+                    sidebar_title="UC Studio",
+                    sidebar_icon="mdi:pencil-ruler",
+                    sidebar_default_visible=True,
+                    frontend_url_path=STUDIO_PANEL_URL_PATH,
+                    config={
+                        "_panel_custom": {
+                            **panel_config["_panel_custom"],
+                            "name": STUDIO_PANEL_CUSTOM_ELEMENT,
+                        }
+                    },
+                    require_admin=False,
+                )
             hass.data[DOMAIN]["_panel_registered"] = True
             _LOGGER.info(
-                "Registered Ultra Card Hub panel at /%s and UC Studio at /%s",
+                "Registered Ultra Card Hub panel at /%s%s",
                 PANEL_URL_PATH,
-                STUDIO_PANEL_URL_PATH,
+                f" and UC Studio at /{STUDIO_PANEL_URL_PATH}" if show_studio else "",
             )
         except Exception as panel_err:
             _LOGGER.exception("Could not register Ultra Card Hub panel: %s", panel_err)
