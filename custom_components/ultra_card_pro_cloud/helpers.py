@@ -456,3 +456,32 @@ def card_bundle_paths(config_dir: str, resources: Any = None) -> list[str]:
     paths.append(os.path.join(www, "community", "Ultra-Card", "ultra-card.js"))
     seen: set[str] = set()
     return [p for p in paths if not (p in seen or seen.add(p))]
+
+
+# UC Studio preview: only betas from this one on show the UC Studio entry.
+# When Studio launches in a stable card, Connect shows it to everyone.
+STUDIO_MIN_CARD_VERSION = "3.14.7-beta9"
+
+_VERSION_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)\.?(\d*))?")
+_PRERELEASE_RANK = {"alpha": 0, "beta": 1, "rc": 2}
+
+
+def version_key(version: str | None) -> tuple | None:
+    """Sortable key for versions like 3.14.7, 3.14.7-beta9, 3.15.0-rc1."""
+    match = _VERSION_PARTS_RE.match(version or "")
+    if not match:
+        return None
+    major, minor, patch, tag, num = match.groups()
+    if tag is None:
+        pre = (3, 0)  # a stable release sorts after its own pre-releases
+    else:
+        pre = (_PRERELEASE_RANK.get(tag.lower(), -1), int(num or 0))
+    return (int(major), int(minor), int(patch), *pre)
+
+
+def card_shows_studio(version: str | None) -> bool:
+    """True for beta cards at or after STUDIO_MIN_CARD_VERSION."""
+    if not is_prerelease_version(version):
+        return False
+    key, floor = version_key(version), version_key(STUDIO_MIN_CARD_VERSION)
+    return key is not None and floor is not None and key >= floor

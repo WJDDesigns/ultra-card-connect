@@ -64,7 +64,7 @@ from .linked_rows import (
 from .helpers import (
     card_bundle_paths,
     card_version_from_bundle,
-    is_prerelease_version,
+    card_shows_studio,
     build_local_smart_preset,
     build_smart_tier_access,
     extract_conversation_text,
@@ -1594,15 +1594,15 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             )
             # UC Studio, the full-page dashboard editor, is its own sidebar
             # entry. It is a second element in the same bundle. While Studio
-            # is in preview it only shows when a beta Ultra Card is installed.
+            # is in preview it only shows with a beta Ultra Card from 3.14.7-beta9 on.
             card_version = await hass.async_add_executor_job(
                 _read_installed_card_version, hass.config.config_dir
             )
-            show_studio = is_prerelease_version(card_version)
+            show_studio = card_shows_studio(card_version)
             _LOGGER.info(
                 "Installed Ultra Card version: %s (UC Studio %s)",
                 card_version or "not found",
-                "shown" if show_studio else "hidden until a beta card is installed",
+                "shown" if show_studio else "hidden: needs a beta card from 3.14.7-beta9 on",
             )
             if show_studio:
                 frontend.async_register_built_in_panel(
