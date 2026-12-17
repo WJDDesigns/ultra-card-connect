@@ -2,6 +2,16 @@
 
 All notable changes to Ultra Card Connect will be documented in this file.
 
+## [1.14.1] - 2026-12-17
+
+Brings the bundled Hub up to Ultra Card 3.14.7-beta10. Nothing needs to be reconfigured.
+
+**After updating:** restart Home Assistant.
+
+### 🔧 Improvements
+
+- **Updated the bundled Hub to Ultra Card 3.14.7-beta10** - Keeps the Hub in step with the latest beta of the card
+
 ## [1.14.0] - 2026-12-17
 
 Keeps your Liquid Glass tint colour and brings the bundled Hub up to Ultra Card 3.14.7-beta9. Nothing needs to be reconfigured.
