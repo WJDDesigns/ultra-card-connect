@@ -411,3 +411,77 @@ def sanitize_light_settings(raw: Any) -> dict[str, Any]:
     if isinstance(color, str) and _HEX_COLOR.fullmatch(color):
         out["tint_color"] = color.lower()
     return out
+
+
+# The card bundle carries its own version as one string literal ("3.14.7-beta9").
+# Library versions in the bundle use a one-digit minor ("3.4.17"), so a minor of
+# two or more digits picks out the card's own version.
+_CARD_VERSION_RE = re.compile(rb'"(\d+\.\d{2,}\.\d+(?:-[A-Za-z]+[0-9.]*)?)"')
+_PRERELEASE_RE = re.compile(r"-(?:alpha|beta|rc)", re.IGNORECASE)
+
+
+def card_version_from_bundle(data: bytes) -> str | None:
+    """Return the Ultra Card version string found in ultra-card.js, if any."""
+    match = _CARD_VERSION_RE.search(data or b"")
+    return match.group(1).decode("ascii", "replace") if match else None
+
+
+def is_prerelease_version(version: str | None) -> bool:
+    """True for alpha, beta and rc versions such as 3.14.7-beta9."""
+    return bool(version) and bool(_PRERELEASE_RE.search(version))
+
+
+def card_bundle_paths(config_dir: str, resources: Any = None) -> list[str]:
+    """Where ultra-card.js may live, most likely first.
+
+    `resources` is the parsed .storage/lovelace_resources file (or None). A
+    resource URL under /local/ or /hacsfiles/ maps to a file in config/www.
+    """
+    import os
+
+    www = os.path.join(config_dir, "www")
+    paths: list[str] = []
+    items = []
+    if isinstance(resources, dict):
+        items = (resources.get("data") or {}).get("items") or []
+    for item in items:
+        url = str((item or {}).get("url") or "").split("?", 1)[0]
+        if not url.endswith("ultra-card.js"):
+            continue
+        for prefix, base in (("/local/", www), ("/hacsfiles/", os.path.join(www, "community"))):
+            if url.startswith(prefix):
+                rel = url[len(prefix):]
+                if ".." not in rel.split("/"):
+                    paths.append(os.path.join(base, *rel.split("/")))
+    paths.append(os.path.join(www, "community", "Ultra-Card", "ultra-card.js"))
+    seen: set[str] = set()
+    return [p for p in paths if not (p in seen or seen.add(p))]
+
+
+# UC Studio preview: only betas from this one on show the UC Studio entry.
+# When Studio launches in a stable card, Connect shows it to everyone.
+STUDIO_MIN_CARD_VERSION = "3.14.7-beta9"
+
+_VERSION_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)\.?(\d*))?")
+_PRERELEASE_RANK = {"alpha": 0, "beta": 1, "rc": 2}
+
+
+def version_key(version: str | None) -> tuple | None:
+    """Sortable key for versions like 3.14.7, 3.14.7-beta9, 3.15.0-rc1."""
+    match = _VERSION_PARTS_RE.match(version or "")
+    if not match:
+        return None
+    major, minor, patch, tag, num = match.groups()
+    if tag is None:
+        pre = (3, 0)  # a stable release sorts after its own pre-releases
+    else:
+        pre = (_PRERELEASE_RANK.get(tag.lower(), -1), int(num or 0))
+    return (int(major), int(minor), int(patch), *pre)
+
+
+def card_shows_studio(version: str | None) -> bool:
+    """True for beta cards at or after STUDIO_MIN_CARD_VERSION."""
+    if not is_prerelease_version(version):
+        return False
+    key, floor = version_key(version), version_key(STUDIO_MIN_CARD_VERSION)
+    return key is not None and floor is not None and key >= floor

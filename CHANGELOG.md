@@ -4,18 +4,14 @@ All notable changes to Ultra Card Connect will be documented in this file.
 
 ## [1.14.0] - 2026-12-17
 
-Adds the UC Studio sidebar entry, keeps your Liquid Glass tint colour, and brings the bundled Hub up to Ultra Card 3.14.7-beta9. Nothing needs to be reconfigured.
+Keeps your Liquid Glass tint colour and brings the bundled Hub up to Ultra Card 3.14.7-beta9. Nothing needs to be reconfigured.
 
 **After updating:** restart Home Assistant.
-
-### 🚀 New Features
-
-- **UC Studio in your sidebar** - A new UC Studio entry opens the full-page dashboard editor from Ultra Card 3.14.7-beta9. The Ultra Card entry still opens the Hub
 
 ### 🔧 Improvements
 
 - **Liquid Glass tint colour is saved** - The tint colour and tint strength you pick in the Hub under Themes are stored with your global theme, so every device uses the same glass
-- **Updated the bundled Hub to Ultra Card 3.14.7-beta9** - Includes UC Studio and the new Liquid Glass tint settings
+- **Updated the bundled Hub to Ultra Card 3.14.7-beta9** - Includes the new Liquid Glass tint settings
 
 ## [1.13.1] - 2026-12-14
 
