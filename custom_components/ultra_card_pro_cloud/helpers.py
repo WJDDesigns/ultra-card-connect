@@ -458,8 +458,8 @@ def card_bundle_paths(config_dir: str, resources: Any = None) -> list[str]:
     return [p for p in paths if not (p in seen or seen.add(p))]
 
 
-# UC Studio preview: only betas from this one on show the UC Studio entry.
-# When Studio launches in a stable card, Connect shows it to everyone.
+# UC Studio shows for any card from this version on: the 3.14.7 betas that
+# carry the Studio preview, and every stable release after them.
 STUDIO_MIN_CARD_VERSION = "3.14.7-beta9"
 
 _VERSION_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)\.?(\d*))?")
@@ -480,8 +480,6 @@ def version_key(version: str | None) -> tuple | None:
 
 
 def card_shows_studio(version: str | None) -> bool:
-    """True for beta cards at or after STUDIO_MIN_CARD_VERSION."""
-    if not is_prerelease_version(version):
-        return False
+    """True for cards (beta or stable) at or after STUDIO_MIN_CARD_VERSION."""
     key, floor = version_key(version), version_key(STUDIO_MIN_CARD_VERSION)
     return key is not None and floor is not None and key >= floor

@@ -8,7 +8,7 @@ import re
 import secrets
 from pathlib import Path
 from typing import Any
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 from aiohttp import web
@@ -65,6 +65,7 @@ from .helpers import (
     card_bundle_paths,
     card_version_from_bundle,
     card_shows_studio,
+    STUDIO_MIN_CARD_VERSION,
     build_local_smart_preset,
     build_smart_tier_access,
     extract_conversation_text,
@@ -1300,6 +1301,63 @@ class UltraCardDiagnosticsView(HomeAssistantView):
         return self.json(report, status_code=200)
 
 
+STUDIO_RECHECK_INTERVAL = timedelta(minutes=10)
+
+
+async def _register_studio_panel_if_supported(
+    hass: HomeAssistant, studio_config: dict[str, Any]
+) -> bool:
+    """Add the UC Studio sidebar entry when the installed card supports it."""
+    if hass.data.get(DOMAIN, {}).get("_studio_registered"):
+        return True
+    from homeassistant.components import frontend
+
+    card_version = await hass.async_add_executor_job(
+        _read_installed_card_version, hass.config.config_dir
+    )
+    show = card_shows_studio(card_version)
+    _LOGGER.info(
+        "Installed Ultra Card version: %s (UC Studio %s)",
+        card_version or "not found",
+        "shown" if show else f"hidden: needs Ultra Card {STUDIO_MIN_CARD_VERSION} or newer",
+    )
+    if not show:
+        return False
+    frontend.async_register_built_in_panel(
+        hass,
+        component_name="custom",
+        sidebar_title="UC Studio",
+        sidebar_icon="mdi:pencil-ruler",
+        sidebar_default_visible=True,
+        frontend_url_path=STUDIO_PANEL_URL_PATH,
+        config=studio_config,
+        require_admin=False,
+    )
+    hass.data.setdefault(DOMAIN, {})["_studio_registered"] = True
+    _LOGGER.info("Registered UC Studio at /%s", STUDIO_PANEL_URL_PATH)
+    return True
+
+
+def _watch_for_studio_card(hass: HomeAssistant, studio_config: dict[str, Any]) -> None:
+    """Look for a Studio-ready card every few minutes until one shows up."""
+    if hass.data.get(DOMAIN, {}).get("_studio_watch"):
+        return
+    from homeassistant.helpers.event import async_track_time_interval
+
+    async def _check(_now: Any) -> None:
+        try:
+            if await _register_studio_panel_if_supported(hass, studio_config):
+                cancel = hass.data.get(DOMAIN, {}).pop("_studio_watch", None)
+                if cancel:
+                    cancel()
+        except Exception as err:  # noqa: BLE001 - never break the integration
+            _LOGGER.debug("UC Studio check failed: %s", err)
+
+    hass.data.setdefault(DOMAIN, {})["_studio_watch"] = async_track_time_interval(
+        hass, _check, STUDIO_RECHECK_INTERVAL
+    )
+
+
 def _read_installed_card_version(config_dir: str) -> str | None:
     """Version of the installed Ultra Card (blocking; run in executor).
 
@@ -1593,38 +1651,21 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 require_admin=False,
             )
             # UC Studio, the full-page dashboard editor, is its own sidebar
-            # entry. It is a second element in the same bundle. While Studio
-            # is in preview it only shows with a beta Ultra Card from 3.14.7-beta9 on.
-            card_version = await hass.async_add_executor_job(
-                _read_installed_card_version, hass.config.config_dir
-            )
-            show_studio = card_shows_studio(card_version)
-            _LOGGER.info(
-                "Installed Ultra Card version: %s (UC Studio %s)",
-                card_version or "not found",
-                "shown" if show_studio else "hidden: needs a beta card from 3.14.7-beta9 on",
-            )
-            if show_studio:
-                frontend.async_register_built_in_panel(
-                    hass,
-                    component_name="custom",
-                    sidebar_title="UC Studio",
-                    sidebar_icon="mdi:pencil-ruler",
-                    sidebar_default_visible=True,
-                    frontend_url_path=STUDIO_PANEL_URL_PATH,
-                    config={
-                        "_panel_custom": {
-                            **panel_config["_panel_custom"],
-                            "name": STUDIO_PANEL_CUSTOM_ELEMENT,
-                        }
-                    },
-                    require_admin=False,
-                )
+            # entry: a second element in the same bundle. It needs a card from
+            # 3.14.7-beta9 on. When the card is older, look again now and then,
+            # so the entry appears after a card update without a restart.
+            studio_config = {
+                "_panel_custom": {
+                    **panel_config["_panel_custom"],
+                    "name": STUDIO_PANEL_CUSTOM_ELEMENT,
+                }
+            }
+            show_studio = await _register_studio_panel_if_supported(hass, studio_config)
+            if not show_studio:
+                _watch_for_studio_card(hass, studio_config)
             hass.data[DOMAIN]["_panel_registered"] = True
             _LOGGER.info(
-                "Registered Ultra Card Hub panel at /%s%s",
-                PANEL_URL_PATH,
-                f" and UC Studio at /{STUDIO_PANEL_URL_PATH}" if show_studio else "",
+                "Registered Ultra Card Hub panel at /%s", PANEL_URL_PATH
             )
         except Exception as panel_err:
             _LOGGER.exception("Could not register Ultra Card Hub panel: %s", panel_err)
