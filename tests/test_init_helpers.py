@@ -184,7 +184,7 @@ def test_card_bundle_paths_from_resources():
     assert card_bundle_paths("/config") == ["/config/www/community/Ultra-Card/ultra-card.js"]
 
 
-def test_card_shows_studio_only_for_new_betas():
+def test_card_shows_studio_from_the_preview_beta_on():
     show = helpers.card_shows_studio
     assert show("3.14.7-beta9")
     assert show("3.14.7-beta10")
@@ -192,7 +192,7 @@ def test_card_shows_studio_only_for_new_betas():
     assert show("3.15.0-rc1")
     assert not show("3.14.7-beta8")
     assert not show("3.14.0-beta1")
+    assert show("3.14.7")
+    assert show("3.15.0")
     assert not show("3.14.6")
-    assert not show("3.14.7")
-    assert not show("3.15.0")
     assert not show(None)
